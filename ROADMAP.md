@@ -1,0 +1,53 @@
+# Inference Engine — Roadmap
+
+A from-scratch LLM inference engine, built one optimization at a time and benchmarked at every stage.
+
+**Hardware:** NVIDIA RTX 4060 Laptop GPU, 8 GB VRAM (~256 GB/s memory bandwidth), Windows
+**Models:** SmolLM2-135M (development) → Qwen2.5-0.5B / SmolLM2-360M (benchmarks) → Qwen2.5-1.5B (quantization, final comparison)
+
+## Stages
+
+- [ ] **Stage 0 — Benchmark harness**
+  Measure TTFT, TPOT, throughput and peak VRAM, with warm-up, `torch.cuda.synchronize()` and median of repeated runs. Record a Hugging Face `generate()` baseline.
+
+- [ ] **Stage 1 — Forward pass from scratch**
+  Implement embeddings → transformer blocks (RMSNorm, RoPE, grouped-query attention, MLP) → logits. Match Hugging Face's logits within a small tolerance.
+  *Concept: what the model actually computes.*
+
+- [ ] **Stage 2 — Naive generation loop**
+  Re-run the full sequence every step. Plot time per token against sequence length.
+  *Concept: why naive generation scales quadratically.*
+
+- [ ] **Stage 3 — KV cache**
+  Cache each layer's keys and values; process only the newest token per decode step.
+  *Concept: prefill vs. decode, and KV cache memory as the bottleneck.*
+
+- [ ] **Stage 4 — Sampling**
+  Greedy, temperature, top-k, top-p, repetition penalty.
+  *Concept: decoding strategy changes output without changing the model.*
+
+- [ ] **Stage 5 — Batching**
+  Static batching (padding + attention masks), then continuous batching.
+  *Concept: the throughput–latency trade-off; the core idea behind vLLM and TGI.*
+
+- [ ] **Stage 6 — Quantization**
+  int8, then int4. Measure size, speed and perplexity.
+  *Concept: why deployed models are quantized, and what it costs in quality.*
+
+- [ ] **Stage 7 — Speculative decoding** *(stretch)*
+  A small draft model proposes tokens; the main model verifies them in one forward pass.
+  *Concept: faster generation with identical output.*
+
+- [ ] **Stage 8 — Serving**
+  FastAPI endpoint with streaming, a concurrent load test, latency vs. concurrent users.
+  *Concept: production readiness, not just benchmark speed.*
+
+- [ ] **Final — Compare**
+  Run the same model in llama.cpp and vLLM (via WSL2); compare numbers and read how they implement each stage.
+
+## Results
+
+| Stage | Model | Batch | TTFT (ms) | TPOT (ms) | Tokens/s | Peak VRAM (MB) | Notes |
+|---|---|---|---|---|---|---|---|
+| 0 — HF baseline | SmolLM2-135M | 1 | 43.3 | 37.8 | 26.4 | 269.2 | launch-bound; ~3% of the bandwidth limit |
+| 0 — HF baseline | Qwen2.5-0.5B | 1 | 58.6 | 55.7 | 18.0 | 964.4 | 3.7× weights, only 1.47× TPOT: overhead-bound |
