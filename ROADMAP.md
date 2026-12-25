@@ -7,18 +7,18 @@ A from-scratch LLM inference engine, built one optimization at a time and benchm
 
 ## Stages
 
-- [ ] **Stage 0 — Benchmark harness**
+- [x] **Stage 0 — Benchmark harness**
   Measure TTFT, TPOT, throughput and peak VRAM, with warm-up, `torch.cuda.synchronize()` and median of repeated runs. Record a Hugging Face `generate()` baseline.
 
-- [ ] **Stage 1 — Forward pass from scratch**
+- [x] **Stage 1 — Forward pass from scratch**
   Implement embeddings → transformer blocks (RMSNorm, RoPE, grouped-query attention, MLP) → logits. Match Hugging Face's logits within a small tolerance.
   *Concept: what the model actually computes.*
 
-- [ ] **Stage 2 — Naive generation loop**
+- [x] **Stage 2 — Naive generation loop**
   Re-run the full sequence every step. Plot time per token against sequence length.
   *Concept: why naive generation scales quadratically.*
 
-- [ ] **Stage 3 — KV cache**
+- [x] **Stage 3 — KV cache**
   Cache each layer's keys and values; process only the newest token per decode step.
   *Concept: prefill vs. decode, and KV cache memory as the bottleneck.*
 
@@ -47,7 +47,21 @@ A from-scratch LLM inference engine, built one optimization at a time and benchm
 
 ## Results
 
+Numbers from different sessions can differ by 10–30 ms (GPU clock changes), so compare rows measured in the same run.
+
 | Stage | Model | Batch | TTFT (ms) | TPOT (ms) | Tokens/s | Peak VRAM (MB) | Notes |
 |---|---|---|---|---|---|---|---|
 | 0 — HF baseline | SmolLM2-135M | 1 | 43.3 | 37.8 | 26.4 | 269.2 | launch-bound; ~3% of the bandwidth limit |
-| 0 — HF baseline | Qwen2.5-0.5B | 1 | 58.6 | 55.7 | 18.0 | 964.4 | 3.7× weights, only 1.47× TPOT: overhead-bound |
+| 0 — HF baseline | Qwen2.5-0.5B | 1 | 58.6 | 55.7 | 18.0 | 964.4 | 3.7× the weights, only 1.47× the TPOT: overhead-bound |
+| 2 — naive loop | SmolLM2-135M | 1 | 69.1 | 66.5 | 15.0 | 294.5 | no cache; step time flat to T≈1024, then ~T² (4096: 1048 ms/step) |
+| 3 — naive (same run) | SmolLM2-135M | 1 | 41.6 | 37.7 | 26.5 | 294.5 | re-measured in the Stage 3 session for a fair comparison |
+| 3 — KV cache (static) | SmolLM2-135M | 1 | 51.3 | 37.4 | 26.6 | 273.6 | no speedup at 128 tokens (overhead-bound); decode ~36–40 ms flat to 2,048 vs ~280 ms naive |
+| 3 — KV cache (concat) | SmolLM2-135M | 1 | 42.3 | 34.9 | 28.6 | 272.1 | same model, `torch.cat` cache; memory grows in 2 MB steps |
+
+## Notes
+
+- Per-step time is flat up to T≈1024 (overhead-bound), then grows ~T² (attention).
+- GPU clock follows utilization: ~600–1300 MHz when overhead-bound, 2505 MHz when busy. "Prefer maximum performance" did not prevent it.
+- On Windows, PyTorch's memory cache can grow past the GPU's memory (WDDM spills to system RAM). `torch.cuda.set_per_process_memory_fraction(0.9)` makes it release the cache at the limit.
+- The KV cache doesn't reduce kernel launches, so it gives no speedup at short lengths on this GPU; its benefit grows with context length.
+- Possible extensions: CUDA graphs for decode steps; Qwen2.5 support (Q/K/V biases).
