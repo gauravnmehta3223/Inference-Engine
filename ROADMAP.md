@@ -22,7 +22,7 @@ A from-scratch LLM inference engine, built one optimization at a time and benchm
   Cache each layer's keys and values; process only the newest token per decode step.
   *Concept: prefill vs. decode, and KV cache memory as the bottleneck.*
 
-- [ ] **Stage 4 — Sampling**
+- [x] **Stage 4 — Sampling**
   Greedy, temperature, top-k, top-p, repetition penalty.
   *Concept: decoding strategy changes output without changing the model.*
 
@@ -57,6 +57,8 @@ Numbers from different sessions can differ by 10–30 ms (GPU clock changes), so
 | 3 — naive (same run) | SmolLM2-135M | 1 | 41.6 | 37.7 | 26.5 | 294.5 | re-measured in the Stage 3 session for a fair comparison |
 | 3 — KV cache (static) | SmolLM2-135M | 1 | 51.3 | 37.4 | 26.6 | 273.6 | no speedup at 128 tokens (overhead-bound); decode ~36–40 ms flat to 2,048 vs ~280 ms naive |
 | 3 — KV cache (concat) | SmolLM2-135M | 1 | 42.3 | 34.9 | 28.6 | 272.1 | same model, `torch.cat` cache; memory grows in 2 MB steps |
+| 4 — greedy (same run) | SmolLM2-135M | 1 | — | 65.6 | 15.2 | — | GPU slow this session (Stage 3 greedy: 37.4 ms) |
+| 4 — T=0.8, top-p 0.95, rep 1.1 | SmolLM2-135M | 1 | — | 58.0 | 17.2 | — | best quality; sampling overhead below the noise |
 
 ## Notes
 
@@ -64,4 +66,5 @@ Numbers from different sessions can differ by 10–30 ms (GPU clock changes), so
 - GPU clock follows utilization: ~600–1300 MHz when overhead-bound, 2505 MHz when busy. "Prefer maximum performance" did not prevent it.
 - On Windows, PyTorch's memory cache can grow past the GPU's memory (WDDM spills to system RAM). `torch.cuda.set_per_process_memory_fraction(0.9)` makes it release the cache at the limit.
 - The KV cache doesn't reduce kernel launches, so it gives no speedup at short lengths on this GPU; its benefit grows with context length.
+- Sampling: greedy has the lowest perplexity (2.0) but loops; T=1.5 gives word salad driven by the random seed; top-k/top-p remove the long tail.
 - Possible extensions: CUDA graphs for decode steps; Qwen2.5 support (Q/K/V biases).
