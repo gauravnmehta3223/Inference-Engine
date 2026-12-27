@@ -26,7 +26,7 @@ A from-scratch LLM inference engine, built one optimization at a time and benchm
   Greedy, temperature, top-k, top-p, repetition penalty.
   *Concept: decoding strategy changes output without changing the model.*
 
-- [ ] **Stage 5 — Batching**
+- [x] **Stage 5 — Batching**
   Static batching (padding + attention masks), then continuous batching.
   *Concept: the throughput–latency trade-off; the core idea behind vLLM and TGI.*
 
@@ -57,8 +57,11 @@ Numbers from different sessions can differ by 10–30 ms (GPU clock changes), so
 | 3 — naive (same run) | SmolLM2-135M | 1 | 41.6 | 37.7 | 26.5 | 294.5 | re-measured in the Stage 3 session for a fair comparison |
 | 3 — KV cache (static) | SmolLM2-135M | 1 | 51.3 | 37.4 | 26.6 | 273.6 | no speedup at 128 tokens (overhead-bound); decode ~36–40 ms flat to 2,048 vs ~280 ms naive |
 | 3 — KV cache (concat) | SmolLM2-135M | 1 | 42.3 | 34.9 | 28.6 | 272.1 | same model, `torch.cat` cache; memory grows in 2 MB steps |
-| 4 — greedy (same run) | SmolLM2-135M | 1 | — | 65.6 | 15.2 | — | GPU slow this session (Stage 3 greedy: 37.4 ms) |
-| 4 — T=0.8, top-p 0.95, rep 1.1 | SmolLM2-135M | 1 | — | 58.0 | 17.2 | — | best quality; sampling overhead below the noise |
+| 4 — greedy (same run) | SmolLM2-135M | 1 | — | 41.6 | 24.1 | — | measured first; likely clock ramp-up (an earlier run was ~60 ms throughout) |
+| 4 — T=0.8, top-p 0.95, rep 1.1 | SmolLM2-135M | 1 | — | 36.4 | 27.5 | — | best quality; sampling overhead below the noise |
+| 5 — static batching | SmolLM2-135M | 1 | — | 26.3 | 38.0 | 273.6 | batch 1, same run |
+| 5 — static batching | SmolLM2-135M | 64 | — | 30.9 | 2068.3 | 501.1 | 54× throughput; still overhead-bound |
+| 5 — continuous (8 slots) | SmolLM2-135M | 8 | — | — | 198.7 | — | 1.23× static on mixed lengths; slot use 87% vs 61% |
 
 ## Notes
 
@@ -67,4 +70,5 @@ Numbers from different sessions can differ by 10–30 ms (GPU clock changes), so
 - On Windows, PyTorch's memory cache can grow past the GPU's memory (WDDM spills to system RAM). `torch.cuda.set_per_process_memory_fraction(0.9)` makes it release the cache at the limit.
 - The KV cache doesn't reduce kernel launches, so it gives no speedup at short lengths on this GPU; its benefit grows with context length.
 - Sampling: greedy has the lowest perplexity (2.0) but loops; T=1.5 gives word salad driven by the random seed; top-k/top-p remove the long tail.
+- Batching: 54× throughput at batch 64 with only +18% step time; the KV cache grows linearly with batch × length and limits batch size for long sequences.
 - Possible extensions: CUDA graphs for decode steps; Qwen2.5 support (Q/K/V biases).
