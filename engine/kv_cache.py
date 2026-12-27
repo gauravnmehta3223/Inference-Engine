@@ -158,3 +158,77 @@ class ConcatKVCache:
         return sum(t.numel() * t.element_size() for t in self.k + self.v if t is not None)
 
 
+
+# ---------------------------------------------------------------------------
+# SlotKVCache (Stage 5)
+# ---------------------------------------------------------------------------
+class SlotKVCache:
+    """
+    A preallocated cache with one row ("slot") per running request, where
+    every slot has its OWN length.
+
+        self.k, self.v   (n_layers, n_slots, n_kv_heads, max_len, head_dim)
+        self.lengths     (n_slots,) torch.long on the device: filled positions per slot
+        self.max_len
+
+    """
+
+    def __init__(self, n_layers, n_slots, n_kv_heads, max_len, head_dim, device="cpu", dtype=torch.float32):
+        """Provided."""
+        shape = (n_layers, n_slots, n_kv_heads, max_len, head_dim)
+        self.k = torch.zeros(shape, device=device, dtype=dtype)
+        self.v = torch.zeros(shape, device=device, dtype=dtype)
+        self.lengths = torch.zeros(n_slots, dtype=torch.long, device=device)
+        self.n_slots = n_slots
+        self.max_len = max_len
+
+    def write_prompt(self, slot: int, k: torch.Tensor, v: torch.Tensor) -> None:
+        """
+        Copy a whole prompt's keys/values (ALL layers) into one slot and set
+        that slot's length.
+
+        Inputs
+            k, v  (n_layers, n_kv_heads, P, head_dim)  the prompt's cached K/V
+        Effect
+            self.k[:, slot, :, :P] = k   (same for v);  self.lengths[slot] = P
+        Raise ValueError if P > max_len.
+        """
+        p = k.shape[2]
+        if p > self.max_len:
+            raise ValueError("prompt longer than the slot cache")
+
+        self.k[:, slot, :, :p] = k
+        self.v[:, slot, :, :p] = v
+        self.lengths[slot] = p
+
+    def write_decode(self, layer: int, positions: torch.Tensor, k_new: torch.Tensor, v_new: torch.Tensor):
+        """
+        Write ONE new token per slot, each at its own position, and return the
+        whole cache for this layer.
+
+        Inputs
+            positions     (n_slots,) long: where each slot's new token goes
+            k_new, v_new  (n_slots, n_kv_heads, 1, head_dim)
+        Output
+            (self.k[layer], self.v[layer]), each (n_slots, n_kv_heads, max_len, head_dim)
+
+        Use advanced indexing with one index per slot:
+            rows = torch.arange(n_slots, device=...)
+            self.k[layer, rows, :, positions] = k_new[:, :, 0]
+        (rows and positions pair up: slot s writes at positions[s].)
+        Does NOT change self.lengths: the caller advances the active slots.
+        """
+        rows = torch.arange(self.n_slots,device = positions.device)
+        self.k[layer, rows, :, positions] = k_new[:, :, 0]
+        self.v[layer, rows, :, positions] = v_new[:, :, 0]
+        return self.k[layer], self.v[layer]
+
+class SlotDecodeView:
+    """Lets attention_block_batched write one token per slot through the usual update() call."""
+
+    def __init__(self, cache, positions):
+        self.cache = cache
+        self.positions = positions
+
+    def update(self, layer, k_new, v_new):
+        return self.cache.write_decode(layer, self.positions, k_new, v_new)
