@@ -121,6 +121,22 @@ class KVCache:
         return self.k.numel() * self.k.element_size() * 2
 
 
+    def truncate(self, length: int) -> None:
+        """
+        Roll the cache back: keep only the first `length` positions.
+
+        Speculative decoding writes keys and values for draft tokens that may
+        then be rejected. Rolling back is just moving `length` down: the
+        rejected positions stay in memory but are never read, and the next
+        write overwrites them (the same reason reset() doesn't clear memory).
+
+        Raise ValueError if length is negative or larger than self.length.
+        """
+        if length < 0 or length > self.length:
+            raise ValueError(f"cannot truncate a cache of length {self.length} to {length}")
+        self.length = length        
+
+
 class ConcatKVCache:
     """
     Provided, for comparison: a cache that grows with torch.cat at every step.
