@@ -3,7 +3,7 @@
 A from-scratch LLM inference engine, built one optimization at a time and benchmarked at every stage.
 
 **Hardware:** NVIDIA RTX 4060 Laptop GPU, 8 GB VRAM (~256 GB/s memory bandwidth), Windows
-**Models:** SmolLM2-135M (development) → Qwen2.5-0.5B / SmolLM2-360M (benchmarks) → Qwen2.5-1.5B (quantization, final comparison)
+**Models:** SmolLM2-135M (development) → Qwen2.5-0.5B / SmolLM2-360M (benchmarks) → SmolLM2-1.7B (speculative decoding target)
 
 ## Stages
 
@@ -30,12 +30,12 @@ A from-scratch LLM inference engine, built one optimization at a time and benchm
   Static batching (padding + attention masks), then continuous batching.
   *Concept: the throughput–latency trade-off; the core idea behind vLLM and TGI.*
 
-- [ ] **Stage 6 — Quantization**
+- [x] **Stage 6 — Quantization**
   int8, then int4. Measure size, speed and perplexity.
   *Concept: why deployed models are quantized, and what it costs in quality.*
 
-- [ ] **Stage 7 — Speculative decoding** *(stretch)*
-  A small draft model proposes tokens; the main model verifies them in one forward pass.
+- [x] **Stage 7 — Speculative decoding**
+  A small draft model (or n-gram lookup) proposes tokens; the main model verifies them in one forward pass.
   *Concept: faster generation with identical output.*
 
 - [ ] **Stage 8 — Serving**
@@ -62,6 +62,19 @@ Numbers from different sessions can differ by 10–30 ms (GPU clock changes), so
 | 5 — static batching | SmolLM2-135M | 1 | — | 26.3 | 38.0 | 273.6 | batch 1, same run |
 | 5 — static batching | SmolLM2-135M | 64 | — | 30.9 | 2068.3 | 501.1 | 54× throughput; still overhead-bound |
 | 5 — continuous (8 slots) | SmolLM2-135M | 8 | — | — | 198.7 | — | 1.23× static on mixed lengths; slot use 87% vs 61% |
+| 6 — bf16 (same run) | SmolLM2-135M | 1 | 27.1 | 23.6 | 42.3 | 475.9* | 256.6 MB weights; perplexity 20.24; power saving off |
+| 6 — int8 per-channel | SmolLM2-135M | 1 | 42.5 | 40.1 | 24.9 | 381.5* | 155.9 MB (61%); perplexity 20.35 (+0.6%) |
+| 6 — int4 per-channel | SmolLM2-135M | 1 | 66.7 | 64.3 | 15.5 | 331.8* | 105.3 MB (41%); perplexity 44.57 (+120%) |
+| 6 — int4 group 64 | SmolLM2-135M | 1 | 69.6 | 64.3 | 15.5 | 337.5* | 111.0 MB (43%); perplexity 28.69 (+42%) |
+| 6 — int4 group 32 | SmolLM2-135M | 1 | 72.3 | 67.0 | 14.9 | 343.8* | 117.3 MB (46%); perplexity 26.88 (+33%) |
+| 7 — target alone | SmolLM2-1.7B | 1 | — | — | 48.5–50.6 | — | 24 layers; 30.4 ms per token in the cost measurement |
+| 7 — draft model (135M), k=2 | SmolLM2-1.7B | 1 | — | — | 29.5–35.5 | — | 0.61–0.70×; draft costs 122% of the target (30 vs 24 layers) |
+| 7 — draft model, k=8, list | SmolLM2-1.7B | 1 | — | — | 30.2 | — | 0.60× despite 100% acceptance, 8 tokens per check |
+| 7 — n-gram, k=8, list | SmolLM2-1.7B | 1 | — | — | **301.3** | — | **5.95×**; 97% accepted, 7.53 tokens per check |
+| 7 — n-gram, k=8, code | SmolLM2-1.7B | 1 | — | — | 92.7 | — | 1.89×; 24% accepted |
+| 7 — n-gram, k=4, prose | SmolLM2-1.7B | 1 | — | — | 62.0 | — | 1.28×; 23% accepted |
+
+\* Stage 6 peaks include a ~203 MB bf16 copy of the layer weights that the experiment keeps for measuring weight error; subtract it for the real generation peak. Stage 6 tokens/s are derived from TTFT and TPOT: 128 / (TTFT + 127 × TPOT). Stage 7 rows: 128 new tokens, greedy, bf16; ranges cover the prose, list and code prompts; speedups are against the target alone on the same prompt.
 
 ## Notes
 
@@ -71,4 +84,7 @@ Numbers from different sessions can differ by 10–30 ms (GPU clock changes), so
 - The KV cache doesn't reduce kernel launches, so it gives no speedup at short lengths on this GPU; its benefit grows with context length.
 - Sampling: greedy has the lowest perplexity (2.0) but loops; T=1.5 gives word salad driven by the random seed; top-k/top-p remove the long tail.
 - Batching: 54× throughput at batch 64 with only +18% step time; the KV cache grows linearly with batch × length and limits batch size for long sequences.
-- Possible extensions: CUDA graphs for decode steps; Qwen2.5 support (Q/K/V biases).
+- Quantization: int8 is nearly free in quality (+0.6% perplexity) at 61% size; int4 needs groups (per-channel +120%, group 32 +33%); naive dequantization makes decoding 1.7–2.8× slower on this launch-bound GPU.
+- Benchmark with the laptop plugged in and power saving off: power-saving mode made decoding up to ~5× slower (bf16 112 ms vs 23.6 ms).
+- Speculative decoding: output identical to the target (exact in float32). A separate draft model was always slower (0.38–0.70×) because it has more layers than the target; the free n-gram drafter gave 1.2–6.0×. Verifying 9 tokens cost ~1.26× producing 1.
+- Possible extensions: CUDA graphs for decode steps; Qwen2.5 support (Q/K/V biases); a shallow draft head.
